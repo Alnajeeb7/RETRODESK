@@ -4,56 +4,67 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.AudioManager
-import android.media.ToneGenerator
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
-import android.os.VibrationEffect
-import android.os.Vibrator
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.animateFloat
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.File
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
-import java.time.temporal.IsoFields
+import kotlin.math.abs
+import kotlin.math.max
 
-// ---------- Activity ----------
 class MainActivity : ComponentActivity() {
+    val settings by lazy { Settings(applicationContext) }
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -64,6 +75,7 @@ class MainActivity : ComponentActivity() {
         setContent { App(this) }
     }
     override fun onWindowFocusChanged(h: Boolean) { super.onWindowFocusChanged(h); if (h) hideBars() }
+    override fun onPause() { super.onPause(); settings.flush() }
     private fun hideBars() {
         WindowInsetsControllerCompat(window, window.decorView).apply {
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -71,28 +83,63 @@ class MainActivity : ComponentActivity() {
         }
     }
     fun setBright(v: Float) { val a = window.attributes; a.screenBrightness = v; window.attributes = a } // <0 = system
-    @Suppress("DEPRECATION")
-    fun alert() {
-        try {
-            val vb = getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
-            vb.vibrate(VibrationEffect.createOneShot(700, VibrationEffect.DEFAULT_AMPLITUDE))
-            ToneGenerator(AudioManager.STREAM_ALARM, 80).startTone(ToneGenerator.TONE_CDMA_ABBR_ALERT, 1500)
-        } catch (_: Exception) {}
+}
+
+// ---------- Settings (local SharedPreferences; floats + 2 strings) ----------
+fun dv(k: String): Float = when (k[1]) {
+    'x' -> 0f
+    'y' -> when (k[0]) { 'c' -> -0.03f; 'y' -> 0.19f; 'd' -> 0.29f; else -> -0.26f }
+    's' -> 1f; 'r' -> 0f; else -> 1f
+}
+val TK = listOf('c', 'd', 'y', 'h').flatMap { e -> listOf('x', 'y', 's', 'r', 'o').map { "$e$it" } }
+
+class Settings(c: Context) {
+    private val p = c.getSharedPreferences("s2", 0)
+    private val m = mutableStateMapOf<String, Float>().also { mm -> p.all.forEach { (k, v) -> if (v is Float) mm[k] = v } }
+    var head by mutableStateOf(p.getString("head", "DOOMSDAY IS COMING") ?: "")
+    var cfmt by mutableStateOf(p.getString("cfmt", "") ?: "")
+    fun g(k: String, d: Float) = m[k] ?: d
+    fun b(k: String, d: Boolean) = g(k, if (d) 1f else 0f) > 0f
+    fun set(k: String, v: Float) { m[k] = v }
+    fun set(k: String, v: Boolean) = set(k, if (v) 1f else 0f)
+    fun flush() { val e = p.edit(); m.forEach { (k, v) -> e.putFloat(k, v) }; e.putString("head", head); e.putString("cfmt", cfmt); e.apply() }
+    fun mask() = g("fxm", THEMES[0].fx.toFloat()).toInt()
+
+    private val ub = ArrayList<Map<String, Float>>(); private val rb = ArrayList<Map<String, Float>>()
+    private fun snap() = TK.associateWith { g(it, dv(it)) }
+    private fun restore(mp: Map<String, Float>) = mp.forEach { (k, v) -> set(k, v) }
+    fun pushUndo() { ub.add(snap()); if (ub.size > 50) ub.removeAt(0); rb.clear() }
+    fun undo() { if (ub.isEmpty()) return; rb.add(snap()); restore(ub.removeAt(ub.lastIndex)) }
+    fun redo() { if (rb.isEmpty()) return; ub.add(snap()); restore(rb.removeAt(rb.lastIndex)) }
+    fun resetEl(k: Char) { listOf('x', 'y', 's', 'r', 'o').forEach { set("$k$it", dv("$k$it")) } }
+
+    fun saveProfile(i: Int) {
+        val o = JSONObject(); m.forEach { (k, v) -> o.put(k, v.toDouble()) }; o.put("_head", head); o.put("_cfmt", cfmt)
+        p.edit().putString("prof$i", o.toString()).apply()
+    }
+    fun loadProfile(i: Int): Boolean {
+        val str = p.getString("prof$i", null) ?: return false
+        return try {
+            val o = JSONObject(str)
+            o.keys().forEach { k ->
+                when (k) {
+                    "_head" -> head = o.getString(k).take(60)
+                    "_cfmt" -> cfmt = o.getString(k).take(40)
+                    else -> if (k.length <= 20) set(k, o.getDouble(k).toFloat())
+                }
+            }
+            true
+        } catch (e: Exception) { false }
+    }
+    fun resetAll() {
+        val e = p.edit(); m.keys.toList().forEach { e.remove(it) }; e.apply()
+        m.clear(); head = "DOOMSDAY IS COMING"; cfmt = ""; ub.clear(); rb.clear()
     }
 }
 
-// ---------- Settings (local SharedPreferences, all values stored as floats) ----------
-class Settings(c: Context) {
-    private val p = c.getSharedPreferences("s", 0)
-    private val m = mutableStateMapOf<String, Float>().also { mm -> p.all.forEach { (k, v) -> if (v is Float) mm[k] = v } }
-    fun g(k: String, d: Float) = m[k] ?: d
-    fun b(k: String, d: Boolean) = g(k, if (d) 1f else 0f) > 0f
-    fun set(k: String, v: Float) { m[k] = v; p.edit().putFloat(k, v).apply() }
-    fun set(k: String, v: Boolean) = set(k, if (v) 1f else 0f)
-    fun dur(phase: Int) = g(arrayOf("pf", "ps", "pl")[phase], arrayOf(25f, 5f, 15f)[phase]).toInt()
-}
-
-// ---------- Theme engine: 26 palettes x 4 fonts x 3 effects = 312 presets ----------
+// ---------- Themes ----------
+class Th(val name: String, val bg: Color, val bg2: Color, val fg: Color, val ac: Color, val kind: Int, val fx: Int, val head: String)
+fun bit(vararg b: Int) = b.fold(0) { a, x -> a or (1 shl x) }
 class Pal(val n: String, val bg: Long, val fg: Long, val ac: Long)
 val PALS = listOf(
     Pal("Retro Beige", 0xFF14110F, 0xFFE8D8B9, 0xFFC9A66B), Pal("Luxury Black", 0xFF0A0A0A, 0xFFF2EAD8, 0xFFB8985A),
@@ -103,53 +150,50 @@ val PALS = listOf(
     Pal("Carbon Black", 0xFF121314, 0xFFC8CCD0, 0xFF5F6B75), Pal("Ivory White", 0xFFFFFFF0, 0xFF2B2B2B, 0xFF8A7F5A),
     Pal("Warm White", 0xFFFAF3E8, 0xFF3A2F26, 0xFFA67C52), Pal("Cream", 0xFFF5ECD7, 0xFF4A3B2A, 0xFF9C6B3C),
     Pal("Sandstone", 0xFFE6D5B8, 0xFF3E3226, 0xFF8C6A3F), Pal("Light Grey", 0xFFE6E6E6, 0xFF222222, 0xFF666666),
-    Pal("Pastel", 0xFFF6E6EE, 0xFF4B3A52, 0xFFB57BA6), Pal("Cyberpunk", 0xFF0D0221, 0xFFFF2A6D, 0xFF05D9E8),
-    Pal("Neon Grid", 0xFF05060F, 0xFF00F5D4, 0xFFF15BB5), Pal("Digital Matrix", 0xFF000A00, 0xFF39FF14, 0xFF008F11),
-    Pal("Retro Futurism", 0xFF1B0B30, 0xFFFFB347, 0xFFFF5F9E), Pal("Crimson Gold", 0xFF1A0505, 0xFFF5C542, 0xFFC1272D),
-    Pal("Star Blue", 0xFF081230, 0xFFF2F2F2, 0xFFD0312D), Pal("Gamma Green", 0xFF0E1A0E, 0xFFB6F27A, 0xFF6B3FA0),
-    Pal("Panther Violet", 0xFF0B0712, 0xFFC9B3F5, 0xFF7A4DD8), Pal("Scandinavian", 0xFFF2EFEA, 0xFF2F2F2F, 0xFF7D8B8F)
+    Pal("Pastel", 0xFFF6E6EE, 0xFF4B3A52, 0xFFB57BA6), Pal("Scandinavian", 0xFFF2EFEA, 0xFF2F2F2F, 0xFF7D8B8F)
 )
+val THEMES: List<Th> = listOf(
+    Th("Doomsday - The Final Hour", Color(0xFF020A06), Color(0xFF05140D), Color.White, Color(0xFF2EE58A), 1, bit(9, 10, 13, 15), "DOOMSDAY IS COMING"),
+    Th("Doomsday - Emerald Apocalypse", Color(0xFF010802), Color(0xFF0A1F06), Color.White, Color(0xFF7CFF4F), 1, bit(7, 10, 12), "THE END APPROACHES"),
+    Th("Command Centre", Color(0xFF06101A), Color(0xFF0A1B2B), Color.White, Color(0xFF4FC3F7), 9, bit(9), "ASSEMBLE"),
+    Th("Arc Reactor", Color(0xFF050B12), Color(0xFF0A1622), Color.White, Color(0xFF38D9FF), 2, bit(15), ""),
+    Th("Mystic Dimensions", Color(0xFF140A05), Color(0xFF241006), Color(0xFFFFF1DC), Color(0xFFFFA630), 3, bit(7, 8), ""),
+    Th("Storm and Lightning", Color(0xFF070B16), Color(0xFF111A30), Color.White, Color(0xFF9CC9FF), 4, bit(5, 6), ""),
+    Th("Web Atmosphere", Color(0xFF0A0A14), Color(0xFF14142A), Color.White, Color(0xFFE23B3B), 5, bit(9), ""),
+    Th("Vibranium", Color(0xFF0B0714), Color(0xFF160D26), Color.White, Color(0xFFB07CFF), 6, bit(7), ""),
+    Th("Cosmic Multiverse", Color(0xFF0A0420), Color(0xFF1A0838), Color.White, Color(0xFFD58CFF), 7, bit(14), ""),
+    Th("Intergalactic Space", Color(0xFF000208), Color(0xFF030A1E), Color.White, Color(0xFF8FB8FF), 8, bit(9), ""),
+    Th("Superhero HUD", Color(0xFF030A0C), Color(0xFF06161A), Color.White, Color(0xFF00F5D4), 9, 0, "SYSTEM ONLINE"),
+    Th("Sakura Evening", Color(0xFF2A1220), Color(0xFF51243C), Color(0xFFFFEEF3), Color(0xFFFFB7C5), 0, bit(0, 11), ""),
+    Th("Autumn Forest", Color(0xFF1E1208), Color(0xFF3A1E0C), Color(0xFFFFEFD5), Color(0xFFE0802B), 0, bit(2, 10), ""),
+    Th("Winter Night", Color(0xFF050A18), Color(0xFF14223F), Color.White, Color(0xFFBFD8FF), 0, bit(3, 11), ""),
+    Th("Rainy Night", Color(0xFF070B12), Color(0xFF111B2A), Color(0xFFE6F0FF), Color(0xFF6FA8DC), 0, bit(4, 11, 6), ""),
+    Th("Firefly Meadow", Color(0xFF050E08), Color(0xFF0E2415), Color(0xFFEFFFD9), Color(0xFFD7FF6A), 0, bit(7, 10, 8), ""),
+    Th("Ocean Depths", Color(0xFF021420), Color(0xFF03304A), Color(0xFFE0F7FF), Color(0xFF2EC4F0), 0, bit(16, 9, 10), "")
+) + PALS.map { Th(it.n, Color(it.bg), Color(it.bg), Color(it.fg), Color(it.ac), 0, 0, "") }
 val FONTS = listOf("Mono" to FontFamily.Monospace, "Serif" to FontFamily.Serif, "Sans" to FontFamily.SansSerif, "Script" to FontFamily.Cursive)
-val FX = listOf("Plain", "Glow", "Dim")
-val COUNT = PALS.size * FONTS.size * FX.size
-val STYLES = listOf("Digital", "Flip", "Terminal")
+val WTS = listOf(FontWeight.Light, FontWeight.Normal, FontWeight.Bold)
+val SW: List<Color?> = listOf(null, Color.White, Color(0xFFE8D8B9), Color(0xFFD4AF37), Color(0xFF4CD08A), Color(0xFFFF5A5A), Color(0xFF5AE1FF))
+fun applyTheme(s: Settings, i: Int) { val t = THEMES[i]; s.set("theme", i.toFloat()); s.set("fxm", t.fx.toFloat()); s.head = t.head }
 
-class Th(val name: String, val bg: Color, val fg: Color, val ac: Color, val ff: FontFamily, val fx: Int)
-fun theme(i: Int): Th {
-    val n = PALS.size; val p = PALS[i % n]; val f = FONTS[(i / n) % FONTS.size]; val x = (i / (n * FONTS.size)) % FX.size
-    return Th("${p.n} / ${f.first} / ${FX[x]}", Color(p.bg), Color(p.fg), Color(p.ac), f.second, x)
-}
-
-// ---------- Timer engine (monotonic elapsedRealtime) ----------
-fun mono() = SystemClock.elapsedRealtime()
-class Watch {
-    var run by mutableStateOf(false); var acc by mutableLongStateOf(0L); private var st = 0L
-    val laps = mutableStateListOf<Long>()
-    fun ms() = if (run) acc + mono() - st else acc
-    fun toggle() { if (run) { acc += mono() - st; run = false } else { st = mono(); run = true } }
-    fun reset() { run = false; acc = 0L; laps.clear() }
-    fun lap() { if (run) laps.add(0, ms()) }
-}
-class Count {
-    var total by mutableLongStateOf(300000L); var run by mutableStateOf(false); var left by mutableLongStateOf(300000L); private var end = 0L
-    fun rem() = if (run) maxOf(0L, end - mono()) else left
-    fun toggle() { if (run) { left = rem(); run = false } else if (left > 0) { end = mono() + left; run = true } }
-    fun set(ms: Long) { run = false; total = ms; left = ms }
-}
-class Pomo { val c = Count().also { it.set(1500000L) }; var phase by mutableIntStateOf(0); var done by mutableIntStateOf(0)
-    fun next(s: Settings) {
-        c.run = false
-        if (phase == 0) { done++; phase = if (done % 4 == 0) 2 else 1 } else phase = 0
-        c.set(s.dur(phase) * 60000L); c.toggle()
+// ---------- Wallpaper import (validated, downscaled, stored privately) ----------
+fun loadBg(c: Context): ImageBitmap? = try {
+    val f = File(c.filesDir, "bg.jpg"); if (f.exists()) BitmapFactory.decodeFile(f.path)?.asImageBitmap() else null
+} catch (e: Exception) { null }
+fun importBg(c: Context, u: Uri): ImageBitmap? = try {
+    val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    c.contentResolver.openInputStream(u)?.use { BitmapFactory.decodeStream(it, null, o) }
+    if (o.outWidth <= 0 || o.outHeight <= 0 || o.outWidth.toLong() * o.outHeight > 80_000_000L) null
+    else {
+        var ss = 1; while (max(o.outWidth, o.outHeight) / ss > 1920) ss *= 2
+        val o2 = BitmapFactory.Options().apply { inSampleSize = ss }
+        val bm = c.contentResolver.openInputStream(u)?.use { BitmapFactory.decodeStream(it, null, o2) }
+        if (bm == null) null else {
+            File(c.filesDir, "bg.jpg").outputStream().use { bm.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+            bm.asImageBitmap()
+        }
     }
-}
-class Timers { val sw = Watch(); val cd = Count(); val pm = Pomo() }
-val PNAMES = listOf("Focus", "Short break", "Long break")
-fun fmt(ms: Long, frac: Boolean): String {
-    val s = ms / 1000; val h = s / 3600; val m = s / 60 % 60; val x = s % 60
-    val b = if (h > 0) "%d:%02d:%02d".format(h, m, x) else "%02d:%02d".format(m, x)
-    return if (frac) b + ".%02d".format(ms / 10 % 100) else b
-}
+} catch (e: Exception) { null }
 
 // ---------- Time source ----------
 @Composable
@@ -167,186 +211,181 @@ fun rememberNow(sec: Boolean): State<ZonedDateTime> {
     LaunchedEffect(sec, kick) {
         lo.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             val period = if (sec) 1000L else 60000L
-            while (true) {
-                st.value = ZonedDateTime.now()
-                delay(period - System.currentTimeMillis() % period + 2) // align to boundary, no drift
-            }
+            while (true) { st.value = ZonedDateTime.now(); delay(period - System.currentTimeMillis() % period + 2) }
         }
     }
     return st
 }
 
-// ---------- UI ----------
+// ---------- Canvas element wrapper (position/scale/rotation/opacity from settings, % of screen) ----------
 @Composable
-fun Txt(x: String, fs: Float, t: Th, col: Color = t.fg, w: FontWeight = FontWeight.Bold) {
-    Text(x, color = if (t.fx == 2) col.copy(alpha = .75f) else col, fontSize = fs.sp, fontFamily = t.ff, fontWeight = w,
-        maxLines = 1, softWrap = false,
-        style = TextStyle(shadow = if (t.fx == 1) Shadow(color = t.ac, blurRadius = fs / 3f) else null))
+fun El(s: Settings, k: Char, vis: Boolean, hl: Boolean, content: @Composable () -> Unit) {
+    if (!vis) return
+    Box(Modifier.fillMaxSize().graphicsLayer {
+        translationX = s.g("${k}x", dv("${k}x")) * size.width; translationY = s.g("${k}y", dv("${k}y")) * size.height
+        val sc = s.g("${k}s", 1f); scaleX = sc; scaleY = sc; rotationZ = s.g("${k}r", 0f); alpha = s.g("${k}o", 1f)
+    }, contentAlignment = Alignment.Center) {
+        Box(if (hl) Modifier.border(2.dp, Color(0xFF5AE1FF)).padding(4.dp) else Modifier) { content() }
+    }
 }
 
 @Composable
 fun App(act: MainActivity) {
-    val s = remember { Settings(act) }
-    val tm = remember { Timers() }
+    val s = act.settings
+    val scope = rememberCoroutineScope()
+    val lo = LocalLifecycleOwner.current
     var panel by remember { mutableStateOf(false) }
-    var tick by remember { mutableIntStateOf(0) }
-    val t = theme(s.g("theme", 0f).toInt().coerceIn(0, COUNT - 1))
-    val sec = s.b("sec", false)
-    val now by rememberNow(sec)
-    LaunchedEffect(Unit) { act.setBright(s.g("bright", -1f)) }
-    BackHandler { panel = !panel }
+    var ptab by remember { mutableIntStateOf(0) }
+    var edit by remember { mutableStateOf(false) }
+    var sel by remember { mutableStateOf('c') }
+    var gear by remember { mutableStateOf(false) }
+    var snapOn by remember { mutableStateOf(true) }
+    var lastT by remember { mutableLongStateOf(0L) }
+    var rawX by remember { mutableFloatStateOf(0f) }
+    var rawY by remember { mutableFloatStateOf(0f) }
+    var rawR by remember { mutableFloatStateOf(0f) }
+    var tsec by remember { mutableFloatStateOf(0f) }
+    var img by remember { mutableStateOf<ImageBitmap?>(null) }
+    val th = THEMES[s.g("theme", 0f).toInt().coerceIn(0, THEMES.size - 1)]
+    val mask = s.mask()
+    val h24 = s.b("h24", true); val sec = s.b("sec", false); val blink = s.b("sepa", false)
+    val now by rememberNow(sec || blink)
 
-    val running = tm.sw.run || tm.cd.run || tm.pm.c.run
-    LaunchedEffect(running) {
-        while (running) {
-            if (tm.cd.run && tm.cd.rem() == 0L) { tm.cd.run = false; tm.cd.left = 0L; act.alert() }
-            if (tm.pm.c.run && tm.pm.c.rem() == 0L) { tm.pm.next(s); act.alert() }
-            tick++
-            delay(if (panel) 50L else 500L)
+    LaunchedEffect(Unit) { act.setBright(s.g("bright", -1f)); img = withContext(Dispatchers.IO) { loadBg(act) } }
+    LaunchedEffect(gear) { if (gear) { delay(3000); gear = false } }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) scope.launch { val r = withContext(Dispatchers.IO) { importBg(act, uri) }; if (r != null) img = r }
+    }
+    BackHandler { when { edit -> { edit = false; s.flush() }; panel -> { panel = false; s.flush() }; else -> { ptab = 0; panel = true } } }
+
+    val animOn = s.b("anim", true) && (mask != 0 || th.kind in ANIMK)
+    val aq = s.g("aq", 1f).toInt().coerceIn(0, 2)
+    LaunchedEffect(animOn, aq) {
+        if (animOn) lo.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            val t0 = System.nanoTime(); val iv = longArrayOf(66L, 33L, 16L)[aq]
+            while (true) { tsec = ((System.nanoTime() - t0) / 1e9).toFloat(); delay(iv) }
         }
     }
+    val ent = remember { Animatable(if (s.b("entr", true)) 0f else 1f) }
+    LaunchedEffect(Unit) { ent.animateTo(1f, tween(1800)) }
 
     MaterialTheme(colorScheme = darkColorScheme()) {
-        Box(Modifier.fillMaxSize().background(t.bg).pointerInput(Unit) {
-            detectTapGestures(onDoubleTap = { panel = true }, onLongPress = { panel = true }, onTap = { if (panel) panel = false })
+        Box(Modifier.fillMaxSize().background(Color.Black).pointerInput(edit) {
+            if (edit) {
+                detectTransformGestures { _, pan, zoom, rot ->
+                    val k = sel
+                    if (!s.b("lk_$k", false)) {
+                        val nw = SystemClock.uptimeMillis()
+                        if (nw - lastT > 500L) { s.pushUndo(); rawX = s.g("${k}x", dv("${k}x")); rawY = s.g("${k}y", dv("${k}y")); rawR = s.g("${k}r", 0f) }
+                        lastT = nw
+                        rawX = (rawX + pan.x / size.width).coerceIn(-0.48f, 0.48f); rawY = (rawY + pan.y / size.height).coerceIn(-0.48f, 0.48f); rawR += rot
+                        var x = rawX; var y = rawY; var r = rawR
+                        if (snapOn) { if (abs(x) < 0.012f) x = 0f; if (abs(y) < 0.012f) y = 0f; if (abs(r) < 2.5f) r = 0f }
+                        s.set("${k}x", x); s.set("${k}y", y); s.set("${k}r", r)
+                        s.set("${k}s", (s.g("${k}s", 1f) * zoom).coerceIn(0.2f, 4f))
+                    }
+                }
+            } else {
+                detectTapGestures(
+                    onDoubleTap = { if (s.b("gdt", true)) { ptab = 0; panel = true } },
+                    onLongPress = { if (s.b("glp", true)) { ptab = 4; panel = true } },
+                    onTap = { if (panel) { panel = false; s.flush() } else if (s.b("gst", true)) gear = true })
+            }
         }) {
-            val extra = run {
-                tick.let { }
-                listOfNotNull(
-                    if (tm.sw.run) "Stopwatch " + fmt(tm.sw.ms(), false) else null,
-                    if (tm.cd.run) "Timer " + fmt(tm.cd.rem(), false) else null,
-                    if (tm.pm.c.run) PNAMES[tm.pm.phase] + " " + fmt(tm.pm.c.rem(), false) else null
-                ).joinToString("    ")
+            val lay = { k: String -> s.g("a_$k", 1f) }
+            val glow = s.g("glow", 0.8f)
+            if (s.b("v_bg", true)) Canvas(Modifier.fillMaxSize().alpha(lay("bg"))) {
+                drawBg(th.kind, th, if (th.kind in ANIMK) tsec * s.g("speed", 1f) else 0f, glow)
             }
-            Face(s, t, now, extra)
-            if (panel) Panel(s, act, tm, t, tick) { panel = false }
-        }
-    }
-}
+            val im = img
+            if (im != null && s.b("v_img", true)) {
+                val bl = s.g("blur", 0f)
+                Image(im, null, (if (bl > 0.5f) Modifier.blur(bl.dp) else Modifier).fillMaxSize().alpha(lay("img")), contentScale = ContentScale.Crop)
+            }
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = s.g("dark", 0.1f))))
+            if (s.b("v_light", true)) Canvas(Modifier.fillMaxSize().alpha(lay("light"))) {
+                val c = Offset(size.width / 2, size.height * 0.5f)
+                drawCircle(Brush.radialGradient(listOf(th.ac.copy(alpha = 0.25f * glow), Color.Transparent), c, size.height), size.height, c)
+            }
+            if (s.b("v_part", true)) Fx(mask, { tsec }, th, s, false, Modifier.alpha(lay("part")))
+            if (s.b("v_atm", true)) Fx(mask, { tsec }, th, s, true, Modifier.alpha(lay("atm")))
+            if (s.b("v_deco", true)) Canvas(Modifier.fillMaxSize().alpha(lay("deco"))) { drawDeco(s.b("scan", false)) }
 
-@Composable
-fun Face(s: Settings, t: Th, now: ZonedDateTime, extra: String) {
-    val h24 = s.b("h24", true); val sec = s.b("sec", false); val style = s.g("style", 0f).toInt()
-    val txt = now.format(DateTimeFormatter.ofPattern((if (h24) "HH:mm" else "h:mm") + (if (sec) ":ss" else "")))
-    val anim = s.b("anim", true)
-    val a = if (anim) rememberInfiniteTransition(label = "breathe").animateFloat(0.86f, 1f,
-        infiniteRepeatable(tween(5000), RepeatMode.Reverse), label = "a").value else 1f
-    BoxWithConstraints(Modifier.fillMaxSize().padding(24.dp).alpha(a * s.g("op", 1f)), contentAlignment = Alignment.Center) {
-        val k = if (style == 1) 0.85f else 0.62f
-        val chars = txt.length + if (style == 2) 2 else 0
-        val fs = minOf(maxWidth.value / (chars * k), maxHeight.value * 0.5f) * s.g("scale", 0.9f)
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            when (style) {
-                1 -> Row(horizontalArrangement = Arrangement.spacedBy((fs * .05f).dp), verticalAlignment = Alignment.CenterVertically) {
-                    txt.forEach { c ->
-                        if (c == ':') Txt(":", fs * .8f, t, t.ac)
-                        else Box(Modifier.background(t.ac.copy(alpha = .16f), RoundedCornerShape((fs * .1f).dp)).padding(horizontal = (fs * .08f).dp),
-                            contentAlignment = Alignment.Center) {
-                            Txt(c.toString(), fs, t)
-                            Box(Modifier.fillMaxWidth().height(2.dp).background(t.bg))
-                        }
+            // ----- text content -----
+            val style = s.g("style", 0f).toInt().coerceIn(0, 6)
+            val txt = now.format(DateTimeFormatter.ofPattern((if (h24) "HH:mm" else "h:mm") + (if (sec) ":ss" else "")))
+            val ampm = if (!h24 && s.b("ampm", true)) now.format(DateTimeFormatter.ofPattern("a")) else ""
+            val pats = listOf("dd/MM/yyyy", "MM/dd/yyyy", "dd MMM yyyy", "MMM dd, yyyy", "d MMMM yyyy")
+            val dfi = s.g("dfmt", 2f).toInt().coerceIn(0, 4)
+            val fm = remember(dfi, s.cfmt) {
+                try { DateTimeFormatter.ofPattern(if (s.cfmt.isNotBlank()) s.cfmt else pats[dfi]) } catch (e: Exception) { DateTimeFormatter.ofPattern(pats[dfi]) }
+            }
+            val dateStr = try { now.format(fm) } catch (e: Exception) { "" }
+            val dayRaw = now.format(DateTimeFormatter.ofPattern(if (s.g("dayfmt", 0f) > 0f) "EEE" else "EEEE"))
+            val dayStr = if (s.b("caps", true)) dayRaw.uppercase() else dayRaw
+            val cff = FONTS[s.g("cf", 0f).toInt().coerceIn(0, 3)].second
+            val dff = FONTS[s.g("df", 2f).toInt().coerceIn(0, 3)].second
+            val wt = WTS[s.g("wt", 2f).toInt().coerceIn(0, 2)]
+            val ccol = SW[s.g("ccol", 0f).toInt().coerceIn(0, SW.size - 1)] ?: th.fg
+            val dcol = SW[s.g("dcol", 0f).toInt().coerceIn(0, SW.size - 1)] ?: th.fg.copy(alpha = 0.9f)
+            val hcol = SW[s.g("hcol", 0f).toInt().coerceIn(0, SW.size - 1)] ?: th.fg
+            val gl = if (s.b("gtx", true)) th.ac else null
+
+            Box(Modifier.fillMaxSize().graphicsLayer {
+                val e = 0.94f + 0.06f * ent.value; scaleX = e; scaleY = e; alpha = ent.value * s.g("op", 1f)
+            }) {
+                BoxWithConstraints(Modifier.fillMaxSize()) {
+                    val extra = (if (style == 2 || style == 4) 2f else 0f) + (if (ampm.isNotEmpty()) 1.5f else 0f)
+                    val fs0 = minOf(maxWidth.value / ((txt.length + extra) * KF[style]), maxHeight.value * 0.5f) * 0.9f
+                    El(s, 'h', s.b("v_head", true) && s.head.isNotBlank(), edit && sel == 'h') {
+                        val hs = minOf(fs0 * 0.2f, maxWidth.value / (s.head.length * 0.95f))
+                        Txt(s.head, hs, hcol, dff, FontWeight.Bold, gl, hs * 0.15f)
+                    }
+                    El(s, 'c', s.b("v_clock", true), edit && sel == 'c') {
+                        ClockView(txt, now.second, style, fs0, th, ccol, cff, wt, s.g("sp", 0.04f), blink, ampm, gl)
+                    }
+                    El(s, 'y', s.b("v_day", true), edit && sel == 'y') {
+                        val ds = max(14f, fs0 * 0.12f); Txt(dayStr, ds, dcol, dff, FontWeight.Medium, null, ds * 0.2f)
+                    }
+                    El(s, 'd', s.b("v_date", true) && dateStr.isNotEmpty(), edit && sel == 'd') {
+                        val ds = max(12f, fs0 * 0.10f); Txt(dateStr, ds, dcol, dff, FontWeight.Normal, null, ds * 0.1f)
                     }
                 }
-                2 -> Txt("\$ $txt", fs * .8f, t, t.ac)
-                else -> Txt(txt, fs, t)
             }
-            if (s.b("date", true)) {
-                val ap = if (h24) "" else now.format(DateTimeFormatter.ofPattern("a")) + "  "
-                val wk = now.get(IsoFields.WEEK_OF_WEEK_BASED_YEAR)
-                Spacer(Modifier.height((fs * .08f).dp))
-                Txt(ap + now.format(DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy")) + "   W$wk · D${now.dayOfYear}",
-                    maxOf(12f, fs * .13f), t, t.ac, FontWeight.Normal)
-            }
-            if (extra.isNotEmpty()) { Spacer(Modifier.height(8.dp)); Txt(extra, maxOf(12f, fs * .11f), t, t.fg, FontWeight.Normal) }
-        }
-    }
-}
 
-@Composable fun Sw(l: String, v: Boolean, f: (Boolean) -> Unit) =
-    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) { Text(l); Switch(v, f) }
-@Composable fun Step(l: String, v: Int, f: (Int) -> Unit) =
-    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-        Text("$l: $v min")
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton({ f(maxOf(1, v - 1)) }) { Text("-") }; OutlinedButton({ f(v + 1) }) { Text("+") }
-        }
-    }
-@Composable fun Btn(l: String, m: Modifier = Modifier, f: () -> Unit) =
-    Button(f, m, contentPadding = PaddingValues(horizontal = 8.dp)) { Text(l, maxLines = 1) }
-
-@Composable
-fun Panel(s: Settings, act: MainActivity, tm: Timers, t: Th, tick: Int, close: () -> Unit) {
-    var tab by remember { mutableIntStateOf(0) }
-    var confirm by remember { mutableStateOf(false) }
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) {
-        Surface(Modifier.width(420.dp).fillMaxHeight().pointerInput(Unit) { detectTapGestures { } },
-            color = Color(0xF2111111), contentColor = Color.White) {
-            Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row { listOf("Look", "Display", "Timer", "Exit").forEachIndexed { i, n ->
-                    TextButton({ tab = i }) { Text(n, fontWeight = if (tab == i) FontWeight.Bold else FontWeight.Normal) } } }
-                when (tab) {
-                    0 -> {
-                        val i = s.g("theme", 0f).toInt()
-                        Text("${t.name}  (${i + 1}/$COUNT)")
+            if (edit) {
+                Canvas(Modifier.fillMaxSize()) {
+                    val k = sel; val near = abs(s.g("${k}x", dv("${k}x"))) < 0.003f
+                    drawLine(Color(0xFF5AE1FF).copy(alpha = if (near) 0.9f else 0.3f), Offset(size.width / 2, 0f), Offset(size.width / 2, size.height), 2f)
+                    drawLine(Color(0xFF5AE1FF).copy(alpha = 0.3f), Offset(0f, size.height / 2), Offset(size.width, size.height / 2), 2f)
+                    drawRect(Color.White.copy(alpha = 0.35f), Offset(size.width * 0.05f, size.height * 0.05f), Size(size.width * 0.9f, size.height * 0.9f),
+                        style = Stroke(2f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 14f))))
+                }
+                Surface(Modifier.align(Alignment.BottomCenter).padding(10.dp), shape = RoundedCornerShape(14.dp), color = Color(0xDD000000), contentColor = Color.White) {
+                    Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf(-10, -1, 1, 10).forEach { d ->
-                                Btn((if (d > 0) "+" else "") + d, Modifier.weight(1f)) { s.set("theme", (((i + d) % COUNT + COUNT) % COUNT).toFloat()) }
+                            listOf('c' to "Clock", 'y' to "Day", 'd' to "Date", 'h' to "Heading").forEach { (k, n) ->
+                                FilterChip(sel == k, { sel = k }, { Text(n) })
                             }
+                            FilterChip(snapOn, { snapOn = !snapOn }, { Text("Snap") })
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            STYLES.forEachIndexed { k, n -> FilterChip(s.g("style", 0f).toInt() == k, { s.set("style", k.toFloat()) }, { Text(n) }) }
+                            Btn("Undo") { s.undo() }; Btn("Redo") { s.redo() }
+                            Btn("Center") { s.pushUndo(); s.set("${sel}x", 0f) }
+                            Btn("Reset") { s.pushUndo(); s.resetEl(sel) }
+                            Btn("Done") { edit = false; s.flush() }
                         }
-                        Text("Clock size"); Slider(s.g("scale", 0.9f), { s.set("scale", it) }, valueRange = 0.4f..1f)
-                        Sw("24-hour", s.b("h24", true)) { s.set("h24", it) }
-                        Sw("Seconds", s.b("sec", false)) { s.set("sec", it) }
-                        Sw("Date line", s.b("date", true)) { s.set("date", it) }
-                        Sw("Ambient animation", s.b("anim", true)) { s.set("anim", it) }
+                        Text("Drag to move, pinch to scale, twist to rotate (selected: ${sel})", style = MaterialTheme.typography.bodySmall)
                     }
-                    1 -> {
-                        val auto = s.g("bright", -1f) < 0
-                        Sw("System brightness", auto) { v -> val b = if (v) -1f else 0.5f; s.set("bright", b); act.setBright(b) }
-                        if (!auto) Slider(s.g("bright", 0.5f), { s.set("bright", it); act.setBright(it) }, valueRange = 0.02f..1f)
-                        Text("Clock opacity (dimming)"); Slider(s.g("op", 1f), { s.set("op", it) }, valueRange = 0.15f..1f)
-                    }
-                    2 -> {
-                        tick.let { }
-                        val w = tm.sw; val c = tm.cd; val p = tm.pm
-                        Text("Stopwatch  " + fmt(w.ms(), true), style = MaterialTheme.typography.titleMedium)
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Btn(if (w.run) "Pause" else if (w.acc > 0) "Resume" else "Start", Modifier.weight(1f)) { w.toggle() }
-                            Btn("Lap", Modifier.weight(1f)) { w.lap() }; Btn("Reset", Modifier.weight(1f)) { w.reset() }
-                        }
-                        w.laps.take(5).forEachIndexed { i, l -> Text("Lap ${w.laps.size - i}: " + fmt(l, true)) }
-                        HorizontalDivider()
-                        Text("Countdown  " + fmt(c.rem(), false), style = MaterialTheme.typography.titleMedium)
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf(1, 5, 10, 25).forEach { m -> Btn("${m}m", Modifier.weight(1f)) { c.set(m * 60000L) } }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Btn("-1m", Modifier.weight(1f)) { c.set(maxOf(60000L, c.total - 60000L)) }
-                            Btn("+1m", Modifier.weight(1f)) { c.set(c.total + 60000L) }
-                            Btn(if (c.run) "Pause" else "Start", Modifier.weight(1f)) { c.toggle() }
-                            Btn("Reset", Modifier.weight(1f)) { c.set(c.total) }
-                        }
-                        HorizontalDivider()
-                        Text("Pomodoro  ${PNAMES[p.phase]} " + fmt(p.c.rem(), false) + "  (done ${p.done})", style = MaterialTheme.typography.titleMedium)
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Btn(if (p.c.run) "Pause" else "Start", Modifier.weight(1f)) { p.c.toggle() }
-                            Btn("Reset", Modifier.weight(1f)) { p.phase = 0; p.done = 0; p.c.set(s.dur(0) * 60000L) }
-                        }
-                        Step("Focus", s.dur(0)) { s.set("pf", it.toFloat()) }
-                        Step("Short break", s.dur(1)) { s.set("ps", it.toFloat()) }
-                        Step("Long break", s.dur(2)) { s.set("pl", it.toFloat()) }
-                        Text("Durations apply on next phase/reset.", style = MaterialTheme.typography.bodySmall)
-                    }
-                    else -> Btn("Exit RetroDesk", Modifier.fillMaxWidth()) { confirm = true }
                 }
-                TextButton(close) { Text("Close") }
             }
+            if (gear && !panel && !edit)
+                Box(Modifier.align(Alignment.TopEnd).padding(20.dp).background(Color(0x99000000), CircleShape).clickable { gear = false; panel = true }.padding(14.dp)) {
+                    Text("\u2699", color = Color.White)
+                }
+            if (panel) Panel(s, act, th, ptab, { ptab = it }, img != null, { pick.launch("image/*") }, {
+                img = null; File(act.filesDir, "bg.jpg").delete()
+            }, { panel = false; edit = true; s.flush() }, { panel = false; s.flush() })
         }
     }
-    if (confirm) AlertDialog(onDismissRequest = { confirm = false },
-        title = { Text("Exit RetroDesk?") }, text = { Text("The clock and any running timers will stop.") },
-        confirmButton = { TextButton({ act.finish() }) { Text("Exit") } },
-        dismissButton = { TextButton({ confirm = false }) { Text("Cancel") } })
 }
