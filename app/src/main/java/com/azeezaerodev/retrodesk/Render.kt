@@ -1,11 +1,15 @@
 package com.azeezaerodev.retrodesk
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -228,12 +232,12 @@ fun DrawScope.drawDeco(scan: Boolean) {
 // ---------- Clock typography ----------
 @Composable
 fun Txt(x: String, fs: Float, col: Color, ff: FontFamily, w: FontWeight, glow: Color? = null, ls: Float = 0f) {
-    Text(x, color = col, fontSize = fs.sp, fontFamily = ff, fontWeight = w, letterSpacing = ls.sp, maxLines = 1, softWrap = false,
+    Text(x, color = col, fontSize = (fs / LocalDensity.current.fontScale).sp, fontFamily = ff, fontWeight = w, letterSpacing = ls.sp, maxLines = 1, softWrap = false,
         style = TextStyle(shadow = if (glow != null) Shadow(color = glow, blurRadius = fs / 3f) else null))
 }
 
 val STYLES = listOf("Digital", "Flip", "Terminal", "Luxury", "HUD", "7-Segment", "Dot-matrix")
-val KF = floatArrayOf(0.62f, 0.85f, 0.62f, 0.66f, 0.62f, 0.62f, 0.78f)
+val KF = floatArrayOf(0.62f, 0.74f, 0.62f, 0.66f, 0.62f, 0.62f, 0.78f)
 private val SEG = intArrayOf(63, 6, 91, 79, 102, 109, 125, 7, 127, 111)
 private val DOT = arrayOf(
     intArrayOf(14, 17, 19, 21, 25, 17, 14), intArrayOf(4, 12, 4, 4, 4, 4, 14), intArrayOf(14, 17, 1, 2, 4, 8, 31),
@@ -284,9 +288,7 @@ fun ClockView(txt: String, sec: Int, style: Int, fs: Float, th: Th, col: Color, 
             val a = if (c == ':' && blink && sec % 2 == 1) 0.2f else 1f
             Box(Modifier.alpha(a)) {
                 when (style) {
-                    1 -> if (c == ':') { Txt(":", fs * 0.8f, th.ac, ff, wt, glow) } else { Box(Modifier.background(th.ac.copy(alpha = 0.16f), RoundedCornerShape((fs * 0.1f).dp)).padding(horizontal = (fs * 0.08f).dp), contentAlignment = Alignment.Center) {
-                        Txt(c.toString(), fs, col, ff, wt, glow); Box(Modifier.fillMaxWidth().height(2.dp).background(th.bg))
-                    } }
+                    1 -> if (c == ':') Txt(":", fs * 0.8f, th.ac, ff, wt, glow) else FlipDigit(c, fs, th, col, ff, wt, glow)
                     5 -> SegChar(c, fs, col)
                     6 -> DotChar(c, fs, col)
                     2 -> Txt(c.toString(), fs * 0.8f, th.ac, ff, wt, glow)
@@ -297,5 +299,37 @@ fun ClockView(txt: String, sec: Int, style: Int, fs: Float, th: Th, col: Color, 
         }
         if (style == 4) Txt("]", fs, th.ac, ff, FontWeight.Light)
         if (ampm.isNotEmpty()) Txt(ampm, fs * 0.2f, col.copy(alpha = 0.8f), ff, wt)
+    }
+}
+
+@Composable
+private fun FlipFace(ch: Char, fs: Float, th: Th, col: Color, ff: FontFamily, wt: FontWeight, glow: Color?) {
+    Box(Modifier.size((fs * 0.66f).dp, (fs * 1.2f).dp).background(th.ac.copy(alpha = 0.22f), RoundedCornerShape((fs * 0.1f).dp)), contentAlignment = Alignment.Center) {
+        Txt(ch.toString(), fs, col, ff, wt, glow)
+    }
+}
+
+@Composable
+private fun FlipHalf(ch: Char, top: Boolean, fs: Float, th: Th, col: Color, ff: FontFamily, wt: FontWeight, glow: Color?, mod: Modifier = Modifier) {
+    Box(mod.drawWithContent {
+        clipRect(top = if (top) 0f else size.height / 2f, bottom = if (top) size.height / 2f else size.height) { this@drawWithContent.drawContent() }
+    }) { FlipFace(ch, fs, th, col, ff, wt, glow) }
+}
+
+@Composable
+fun FlipDigit(c: Char, fs: Float, th: Th, col: Color, ff: FontFamily, wt: FontWeight, glow: Color?) {
+    var cur by remember { mutableStateOf(c) }
+    var prev by remember { mutableStateOf(c) }
+    val p = remember { Animatable(1f) }
+    LaunchedEffect(c) { if (c != cur) { prev = cur; cur = c; p.snapTo(0f); p.animateTo(1f, tween(550)) } }
+    val a = p.value; val anim = a < 1f
+    Box {
+        FlipHalf(cur, true, fs, th, col, ff, wt, glow)
+        FlipHalf(if (anim) prev else cur, false, fs, th, col, ff, wt, glow)
+        if (anim) {
+            if (a < 0.5f) FlipHalf(prev, true, fs, th, col, ff, wt, glow, Modifier.graphicsLayer { rotationX = 180f * a; cameraDistance = 12f * density })
+            else FlipHalf(cur, false, fs, th, col, ff, wt, glow, Modifier.graphicsLayer { rotationX = 180f * a - 180f; cameraDistance = 12f * density })
+        }
+        Box(Modifier.align(Alignment.Center).fillMaxWidth().height(2.dp).background(th.bg))
     }
 }

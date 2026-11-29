@@ -85,6 +85,7 @@ fun Panel(s: Settings, act: MainActivity, th: Th, tab: Int, setTab: (Int) -> Uni
                         Text("Style"); Pick(s, "style", STYLES)
                         Text("Font"); Pick(s, "cf", FONTS.map { it.first })
                         Text("Weight / thickness"); Pick(s, "wt", listOf("Light", "Normal", "Bold"), 2)
+                        Sl("Clock size", s.g("cs", 1f), 0.3f..2.5f) { s.set("cs", it) }
                         Sl("Number spacing", s.g("sp", 0.04f), 0f..0.3f) { s.set("sp", it) }
                         Text("Colour"); Sws(s, "ccol")
                         Sw("24-hour", s.b("h24", true)) { s.set("h24", it) }
@@ -97,6 +98,9 @@ fun Panel(s: Settings, act: MainActivity, th: Th, tab: Int, setTab: (Int) -> Uni
                         Sw("Show day", s.b("v_day", true)) { s.set("v_day", it) }
                         Sw("Show date", s.b("v_date", true)) { s.set("v_date", it) }
                         Sw("Show heading", s.b("v_head", true)) { s.set("v_head", it) }
+                        Sl("Day size", s.g("ys", 1f), 0.3f..4f) { s.set("ys", it) }
+                        Sl("Date size", s.g("ds", 1f), 0.3f..4f) { s.set("ds", it) }
+                        Sl("Heading size", s.g("hs", 1f), 0.3f..4f) { s.set("hs", it) }
                         Text("Day"); Pick(s, "dayfmt", listOf("Full", "Short"))
                         Sw("Capital letters", s.b("caps", true)) { s.set("caps", it) }
                         Text("Date format"); Pick(s, "dfmt", listOf("DD/MM/YYYY", "MM/DD/YYYY", "DD MMM YYYY", "MMM DD, YYYY", "D MMMM YYYY"), 2)
