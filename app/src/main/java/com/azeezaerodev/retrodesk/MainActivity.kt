@@ -89,8 +89,10 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         if (sPlayer == null) {
-            lPlayer = MediaPlayer.create(this, R.raw.tick_loop)?.apply { isLooping = true }
-            sPlayer = MediaPlayer.create(this, R.raw.tick_start)?.apply { setOnCompletionListener { phase = 2; lPlayer?.start() } }
+            val lid = resources.getIdentifier("tick_loop", "raw", packageName)
+            val sid = resources.getIdentifier("tick_start", "raw", packageName)
+            lPlayer = if (lid != 0) MediaPlayer.create(this, lid)?.apply { isLooping = true } else null
+            sPlayer = if (sid != 0) MediaPlayer.create(this, sid)?.apply { setOnCompletionListener { phase = 2; lPlayer?.start() } } else null
         }
         when (phase) { 0 -> hnd.postDelayed(begin, 2000); 1 -> sPlayer?.start(); else -> lPlayer?.start() }
     }
