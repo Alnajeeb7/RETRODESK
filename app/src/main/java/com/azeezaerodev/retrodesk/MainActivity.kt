@@ -7,6 +7,9 @@ import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.AudioManager
+import android.media.MediaPlayer
+import android.os.Handler
+import android.os.Looper
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -76,6 +79,31 @@ class MainActivity : ComponentActivity() {
     }
     override fun onWindowFocusChanged(h: Boolean) { super.onWindowFocusChanged(h); if (h) hideBars() }
     override fun onPause() { super.onPause(); settings.flush() }
+
+    // ---- Tick sounds: wait 2 s -> play tick_start once -> loop tick_loop until app closes ----
+    private var sPlayer: MediaPlayer? = null
+    private var lPlayer: MediaPlayer? = null
+    private var phase = 0 // 0 waiting, 1 start sound, 2 looping
+    private val hnd = Handler(Looper.getMainLooper())
+    private val begin = Runnable { phase = 1; sPlayer?.start() ?: run { phase = 2; lPlayer?.start() } }
+    override fun onStart() {
+        super.onStart()
+        if (sPlayer == null) {
+            lPlayer = MediaPlayer.create(this, R.raw.tick_loop)?.apply { isLooping = true }
+            sPlayer = MediaPlayer.create(this, R.raw.tick_start)?.apply { setOnCompletionListener { phase = 2; lPlayer?.start() } }
+        }
+        when (phase) { 0 -> hnd.postDelayed(begin, 2000); 1 -> sPlayer?.start(); else -> lPlayer?.start() }
+    }
+    override fun onStop() {
+        super.onStop()
+        hnd.removeCallbacks(begin)
+        try { sPlayer?.pause(); lPlayer?.pause() } catch (_: Exception) {}
+    }
+    override fun onDestroy() {
+        super.onDestroy()
+        hnd.removeCallbacks(begin)
+        sPlayer?.release(); lPlayer?.release(); sPlayer = null; lPlayer = null
+    }
     private fun hideBars() {
         WindowInsetsControllerCompat(window, window.decorView).apply {
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
