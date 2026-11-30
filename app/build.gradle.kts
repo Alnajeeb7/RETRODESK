@@ -4,11 +4,11 @@ android {
     compileSdk = 34
     defaultConfig {
         applicationId = "com.azeezaerodev.retrodesk"
-        minSdk = 26; targetSdk = 34; versionCode = 4; versionName = "3.1"
+        minSdk = 26; targetSdk = 34; versionCode = 5; versionName = "3.2"
     }
     buildTypes {
         release {
-            isMinifyEnabled = true; isShrinkResources = true
+            isMinifyEnabled = true; isShrinkResources = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
             signingConfig = signingConfigs.getByName("debug") // replace with your own key for distribution
         }
